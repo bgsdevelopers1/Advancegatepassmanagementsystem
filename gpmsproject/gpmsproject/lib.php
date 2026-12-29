@@ -77,8 +77,12 @@ include("$currDir/admin/incFunctions.php");
 	@session_name('GPMS');
 	session_start();
 
-	// check if membership system exists
-	setupMembership();
+	// check if membership system exists (cache once per container boot)
+	$membershipMarker = sys_get_temp_dir() . '/gpms_membership_ready';
+	if(!is_file($membershipMarker)){
+		setupMembership();
+		@file_put_contents($membershipMarker, '1');
+	}
 
 	// silently apply db changes, if any
 	@include_once("$currDir/updateDB.php");

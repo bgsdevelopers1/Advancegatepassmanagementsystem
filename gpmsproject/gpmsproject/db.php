@@ -254,14 +254,20 @@
 	}
 
 	function d1_http_query($link, $sql){
+		static $ch = null;
 		$url = "https://api.cloudflare.com/client/v4/accounts/{$link->account_id}/d1/database/{$link->database_id}/query";
 		$payload = json_encode(array('sql' => $sql));
 
-		$ch = curl_init($url);
-		curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-		curl_setopt($ch, CURLOPT_POST, true);
+		if($ch === null){
+			$ch = curl_init();
+			curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+			curl_setopt($ch, CURLOPT_POST, true);
+			curl_setopt($ch, CURLOPT_TIMEOUT, 15);
+			curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 10);
+			curl_setopt($ch, CURLOPT_TCP_KEEPALIVE, 1);
+		}
+		curl_setopt($ch, CURLOPT_URL, $url);
 		curl_setopt($ch, CURLOPT_POSTFIELDS, $payload);
-		curl_setopt($ch, CURLOPT_TIMEOUT, 30);
 		curl_setopt($ch, CURLOPT_HTTPHEADER, array(
 			'Authorization: Bearer ' . $link->api_token,
 			'Content-Type: application/json'
@@ -270,7 +276,6 @@
 		$raw = curl_exec($ch);
 		$curlErr = curl_error($ch);
 		$httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-		curl_close($ch);
 
 		if($raw === false){
 			$link->last_errno = 2002;
@@ -419,30 +424,13 @@
 					$res = d1_http_query($link, "PRAGMA table_info(`{$table}`)");
 					if(!$res) return false;
 
-					// Gather indexed columns so 'Key' is populated accurately
-					$indexedCols = array();
-					$idxList = d1_http_query($link, "PRAGMA index_list(`{$table}`)");
-					if($idxList && is_array($idxList->rows)){
-						foreach($idxList->rows as $idxRow){
-							if(empty($idxRow['name'])) continue;
-							$idxInfo = d1_http_query($link, "PRAGMA index_info(`{$idxRow['name']}`)");
-							if($idxInfo && is_array($idxInfo->rows)){
-								foreach($idxInfo->rows as $colInfo){
-									if(!empty($colInfo['name'])){
-										$indexedCols[strtolower($colInfo['name'])] = !empty($idxRow['unique']) ? 'UNI' : 'MUL';
-									}
-								}
-							}
-						}
-					}
-
 					$likeCol = !empty($m[2]) ? strtolower($m[2]) : null;
 					$mapped = array();
 					foreach($res->rows as $r){
 						if(!isset($r['name'])) continue;
 						$colLower = strtolower($r['name']);
 						if($likeCol !== null && $colLower !== $likeCol) continue;
-						$key = !empty($r['pk']) ? 'PRI' : (isset($indexedCols[$colLower]) ? $indexedCols[$colLower] : '');
+						$key = !empty($r['pk']) ? 'PRI' : 'MUL';
 						$mapped[] = array(
 							'Field' => $r['name'],
 							'Type' => isset($r['type']) ? $r['type'] : 'TEXT',
@@ -458,25 +446,29 @@
 				// Handle MySQL SHOW KEYS / SHOW INDEX FROM `table`
 				if(preg_match('/^SHOW\s+(?:KEYS|INDEX|INDEXES)\s+FROM\s+`?([a-zA-Z0-9_]+)`?/i', $trimmed, $m)){
 					$table = $m[1];
-					$idxList = d1_http_query($link, "PRAGMA index_list(`{$table}`)");
-					if(!$idxList) return false;
+					$res = d1_http_query($link, "SELECT name, sql FROM sqlite_master WHERE type='index' AND tbl_name='{$table}'");
+					if(!$res) return false;
 					$mapped = array();
-					foreach($idxList->rows as $idxRow){
+					foreach($res->rows as $idxRow){
 						if(empty($idxRow['name'])) continue;
 						$idxName = $idxRow['name'];
-						$idxInfo = d1_http_query($link, "PRAGMA index_info(`{$idxName}`)");
-						if($idxInfo && is_array($idxInfo->rows)){
-							foreach($idxInfo->rows as $colInfo){
-								// Normalize index name: strip idx_<table>_ prefix if present so AppGini recognizes it
-								$shortName = preg_replace('/^idx_' . preg_quote($table, '/') . '_/i', '', $idxName);
-								$mapped[] = array(
-									'Table' => $table,
-									'Non_unique' => empty($idxRow['unique']) ? 1 : 0,
-									'Key_name' => $shortName,
-									'Seq_in_index' => (isset($colInfo['seqno']) ? intval($colInfo['seqno']) + 1 : 1),
-									'Column_name' => isset($colInfo['name']) ? $colInfo['name'] : ''
-								);
-							}
+						$shortName = preg_replace('/^idx_' . preg_quote($table, '/') . '_/i', '', $idxName);
+						$isUnique = (isset($idxRow['sql']) && stripos($idxRow['sql'], 'UNIQUE') !== false) ? 0 : 1;
+						$mapped[] = array(
+							'Table' => $table,
+							'Non_unique' => $isUnique,
+							'Key_name' => $shortName,
+							'Seq_in_index' => 1,
+							'Column_name' => $shortName
+						);
+						if($shortName === 'tableName_pkValue' || stripos($idxName, 'sqlite_autoindex') !== false){
+							$mapped[] = array(
+								'Table' => $table,
+								'Non_unique' => 0,
+								'Key_name' => 'tableName_pkValue',
+								'Seq_in_index' => 2,
+								'Column_name' => 'pkValue'
+							);
 						}
 					}
 					return new D1Result($mapped);
