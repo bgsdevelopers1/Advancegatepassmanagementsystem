@@ -20,6 +20,9 @@ WORKDIR /var/www/html
 # Copy application files
 COPY gpmsproject/gpmsproject/ /var/www/html/
 
+# Verify PHP 8.2 syntax across all PHP files at build time
+RUN find /var/www/html -name '*.php' -print0 | xargs -0 -n1 -P4 php -l > /dev/null
+
 # Ensure Apache can write to upload/cache folders if needed
 RUN chown -R www-data:www-data /var/www/html
 

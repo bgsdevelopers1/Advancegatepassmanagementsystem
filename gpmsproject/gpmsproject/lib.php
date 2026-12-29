@@ -9,7 +9,7 @@ if(!defined('datalist_db_encoding')) define('datalist_db_encoding', 'iso-8859-1'
 if(!defined('maxSortBy')) define('maxSortBy', 4);
 if(!defined('empty_lookup_value')) define('empty_lookup_value', '{empty_value}');
 
-if(function_exists('date_default_timezone_set')) @date_default_timezone_set('');
+if(function_exists('date_default_timezone_set')) @date_default_timezone_set('UTC');
 if(function_exists('set_magic_quotes_runtime')) @set_magic_quotes_runtime(0);
 
 $GLOBALS['filter_operators'] = array(
