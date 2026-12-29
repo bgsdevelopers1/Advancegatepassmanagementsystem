@@ -10,6 +10,8 @@
 		}
 	}
 
+	if(!defined('PREPEND_PATH')) define('PREPEND_PATH', '');
+
 	if(!function_exists('gpms_load_env')){
 		function gpms_load_env(){
 			static $loaded = false;
@@ -411,21 +413,79 @@
 				if(!($link instanceof D1Connection)) return false;
 				$trimmed = trim($query);
 
-				// Handle MySQL SHOW COLUMNS FROM `table` LIKE 'col'
+				// Handle MySQL SHOW COLUMNS FROM `table` [LIKE 'col']
 				if(preg_match('/^SHOW\s+COLUMNS\s+FROM\s+`?([a-zA-Z0-9_]+)`?(?:\s+LIKE\s+[\'"]([^\'"]+)[\'"])?/i', $trimmed, $m)){
-					$res = d1_http_query($link, "PRAGMA table_info(`{$m[1]}`)");
+					$table = $m[1];
+					$res = d1_http_query($link, "PRAGMA table_info(`{$table}`)");
 					if(!$res) return false;
-					if(!empty($m[2])){
-						$col = strtolower($m[2]);
-						$filtered = array();
-						foreach($res->rows as $r){
-							if(isset($r['name']) && strtolower($r['name']) === $col){
-								$filtered[] = array('Field' => $r['name'], 'Type' => $r['type']);
+
+					// Gather indexed columns so 'Key' is populated accurately
+					$indexedCols = array();
+					$idxList = d1_http_query($link, "PRAGMA index_list(`{$table}`)");
+					if($idxList && is_array($idxList->rows)){
+						foreach($idxList->rows as $idxRow){
+							if(empty($idxRow['name'])) continue;
+							$idxInfo = d1_http_query($link, "PRAGMA index_info(`{$idxRow['name']}`)");
+							if($idxInfo && is_array($idxInfo->rows)){
+								foreach($idxInfo->rows as $colInfo){
+									if(!empty($colInfo['name'])){
+										$indexedCols[strtolower($colInfo['name'])] = !empty($idxRow['unique']) ? 'UNI' : 'MUL';
+									}
+								}
 							}
 						}
-						return new D1Result($filtered);
 					}
-					return $res;
+
+					$likeCol = !empty($m[2]) ? strtolower($m[2]) : null;
+					$mapped = array();
+					foreach($res->rows as $r){
+						if(!isset($r['name'])) continue;
+						$colLower = strtolower($r['name']);
+						if($likeCol !== null && $colLower !== $likeCol) continue;
+						$key = !empty($r['pk']) ? 'PRI' : (isset($indexedCols[$colLower]) ? $indexedCols[$colLower] : '');
+						$mapped[] = array(
+							'Field' => $r['name'],
+							'Type' => isset($r['type']) ? $r['type'] : 'TEXT',
+							'Null' => !empty($r['notnull']) ? 'NO' : 'YES',
+							'Key' => $key,
+							'Default' => isset($r['dflt_value']) ? $r['dflt_value'] : null,
+							'Extra' => !empty($r['pk']) ? 'auto_increment' : ''
+						);
+					}
+					return new D1Result($mapped);
+				}
+
+				// Handle MySQL SHOW KEYS / SHOW INDEX FROM `table`
+				if(preg_match('/^SHOW\s+(?:KEYS|INDEX|INDEXES)\s+FROM\s+`?([a-zA-Z0-9_]+)`?/i', $trimmed, $m)){
+					$table = $m[1];
+					$idxList = d1_http_query($link, "PRAGMA index_list(`{$table}`)");
+					if(!$idxList) return false;
+					$mapped = array();
+					foreach($idxList->rows as $idxRow){
+						if(empty($idxRow['name'])) continue;
+						$idxName = $idxRow['name'];
+						$idxInfo = d1_http_query($link, "PRAGMA index_info(`{$idxName}`)");
+						if($idxInfo && is_array($idxInfo->rows)){
+							foreach($idxInfo->rows as $colInfo){
+								// Normalize index name: strip idx_<table>_ prefix if present so AppGini recognizes it
+								$shortName = preg_replace('/^idx_' . preg_quote($table, '/') . '_/i', '', $idxName);
+								$mapped[] = array(
+									'Table' => $table,
+									'Non_unique' => empty($idxRow['unique']) ? 1 : 0,
+									'Key_name' => $shortName,
+									'Seq_in_index' => (isset($colInfo['seqno']) ? intval($colInfo['seqno']) + 1 : 1),
+									'Column_name' => isset($colInfo['name']) ? $colInfo['name'] : ''
+								);
+							}
+						}
+					}
+					return new D1Result($mapped);
+				}
+
+				// Handle MySQL ALTER [IGNORE] TABLE `table` ADD [UNIQUE] INDEX `name` (`col1`, ...)
+				if(preg_match('/^ALTER\s+(?:IGNORE\s+)?TABLE\s+`?([a-zA-Z0-9_]+)`?\s+ADD\s+(UNIQUE\s+)?(?:INDEX|KEY)\s+`?([a-zA-Z0-9_]+)`?\s*\(([^)]+)\)/i', $trimmed, $m)){
+					$unique = !empty($m[2]) ? 'UNIQUE ' : '';
+					return d1_http_query($link, "CREATE {$unique}INDEX IF NOT EXISTS `idx_{$m[1]}_{$m[3]}` ON `{$m[1]}` ({$m[4]})");
 				}
 
 				// Handle MySQL SHOW TABLES
