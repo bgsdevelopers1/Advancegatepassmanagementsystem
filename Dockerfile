@@ -8,9 +8,9 @@ RUN docker-php-ext-install mysqli
 
 # Silence legacy PHP notices/warnings/deprecations in HTTP output so JSON/AJAX responses stay clean
 RUN { \
-    echo "display_errors = Off"; \
+    echo "display_errors = On"; \
     echo "log_errors = On"; \
-    echo "error_reporting = E_ALL & ~E_DEPRECATED & ~E_NOTICE & ~E_WARNING"; \
+    echo "error_reporting = E_ERROR | E_PARSE | E_CORE_ERROR | E_COMPILE_ERROR"; \
     echo "session.cookie_httponly = 1"; \
     echo "session.use_strict_mode = 1"; \
 } > /usr/local/etc/php/conf.d/gpms.ini
